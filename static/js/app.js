@@ -278,6 +278,15 @@ function initSearch() {
       hideDropdown();
       return;
     }
+    if (q.length < 2) {
+      searchDropdown.innerHTML = `<div class="dropdown-empty">Type at least 2 characters to search live tickers…</div>`;
+      searchDropdown.classList.remove("hidden");
+      searchInput.setAttribute("aria-expanded", "true");
+      return;
+    }
+    searchDropdown.innerHTML = `<div class="dropdown-empty">Searching “${escapeHtml(q)}”…</div>`;
+    searchDropdown.classList.remove("hidden");
+    searchInput.setAttribute("aria-expanded", "true");
     state.searchTimer = setTimeout(async () => {
       if (state.searchAbort) state.searchAbort.abort();
       state.searchAbort = new AbortController();
@@ -290,7 +299,7 @@ function initSearch() {
         if (err.name === "AbortError") return;
         renderDropdown([], q, err.message);
       }
-    }, 180);
+    }, 450);
   });
 
   searchInput.addEventListener("keydown", (ev) => {
@@ -623,8 +632,8 @@ async function loadDiscoveryResults() {
                     <td class="num"><strong>${escapeHtml(formatPrice(s.latest_price, s.currency))}</strong></td>
                     <td class="num">${renderDelta(s.change, s.change_percent, s.currency)}</td>
                     <td class="num">${escapeHtml(formatVolume(s.volume))}</td>
-                    <td class="num">${s.market_cap !== null && s.market_cap !== undefined ? escapeHtml(formatCompactCurrency(s.market_cap, s.currency)) : `<span style="color:var(--ink-muted);">—</span>`}</td>
-                    <td class="num">${s.pe_ratio !== null && s.pe_ratio !== undefined ? `${Number(s.pe_ratio).toFixed(1)}x` : `<span style="color:var(--ink-muted);">—</span>`}</td>
+                    <td class="num">${s.market_cap !== null && s.market_cap !== undefined ? escapeHtml(formatCompactCurrency(s.market_cap, s.currency)) : `<span style="color:var(--ink-muted);cursor:help;" title="Click row to load live Market Cap on the detail page">—</span>`}</td>
+                    <td class="num">${s.pe_ratio !== null && s.pe_ratio !== undefined ? `${Number(s.pe_ratio).toFixed(1)}x` : `<span style="color:var(--ink-muted);cursor:help;" title="Click row to load live P/E Ratio on the detail page">—</span>`}</td>
                     <td>
                       ${renderStatusBadge(s.meta?.data_status, s.meta?.is_stale)}
                       <div style="font-size:11px;color:var(--ink-muted);margin-top:2px;">${escapeHtml(formatTimestamp(s.price_as_of || s.meta?.as_of, tz))}</div>
