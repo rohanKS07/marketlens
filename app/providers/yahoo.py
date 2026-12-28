@@ -1001,7 +1001,8 @@ class YahooPublicProvider(BaseMarketDataProvider):
             company_name = str(info.get("shortName") or info.get("longName") or ysym.split(".")[0])
 
         # Clean legal suffix for sharper news queries
-        query_name = re.sub(r"\b(Limited|Ltd\.?|Inc\.?|Corporation|Corp\.?|\(BSE\))\b", "", company_name, flags=re.IGNORECASE).strip()
+        query_name = re.sub(r"\b(?:Limited|Ltd|Inc|Corporation|Corp)\b\.?|\(BSE\)", "", company_name, flags=re.IGNORECASE)
+        query_name = re.sub(r"\s+", " ", query_name).strip(" ,.-")
         is_indian = norm_ex in ("NSE", "BSE")
         rss_query = f'"{query_name}" stock {norm_ex if is_indian else ""}'.strip()
         rss_params = (
