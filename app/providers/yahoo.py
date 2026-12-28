@@ -529,12 +529,35 @@ class YahooPublicProvider(BaseMarketDataProvider):
             )
         return events
 
-    async def _fetch_watchlist_summary(self, entry: WatchlistEntry) -> StockSummary | None:
+    async def _fetch_watchlist_summary(self, entry: WatchlistEntry) -> StockSummary:
         try:
             result = await self._fetch_chart_json(entry.yahoo_symbol, yf_range="5d", interval="1d")
         except ProviderError as exc:
             logger.warning("Watchlist fetch failed for %s: %s", entry.yahoo_symbol, exc.message)
-            return None
+            # Graceful honest degradation: keep stock discoverable without fabricating prices
+            return StockSummary(
+                symbol=entry.display_symbol,
+                name=entry.name,
+                exchange=entry.exchange,
+                country=entry.country,
+                currency=entry.currency,
+                sector=entry.sector,
+                industry=entry.industry,
+                domain=entry.domain,
+                latest_price=None,
+                change=None,
+                change_percent=None,
+                volume=None,
+                market_cap=None,
+                pe_ratio=None,
+                price_as_of=None,
+                meta=self._meta(
+                    source_url=f"https://finance.yahoo.com/quote/{entry.yahoo_symbol}",
+                    data_status=DataStatus.UNAVAILABLE,
+                    as_of=None,
+                    notes=f"Live quote temporarily unavailable ({exc.message}). Open stock detail for news & profile.",
+                ),
+            )
         meta_obj = result.get("meta") if isinstance(result.get("meta"), dict) else {}
         points = self._extract_points(result)
         price = safe_float(meta_obj.get("regularMarketPrice")) or (points[-1].close if points else None)
