@@ -74,6 +74,8 @@ export const api = {
     fetchJson(`/api/stocks/${encodeURIComponent(symbol)}/technicals${buildQuery({ exchange })}`, opts),
   getPeers: (symbol, exchange, opts) =>
     fetchJson(`/api/stocks/${encodeURIComponent(symbol)}/peers${buildQuery({ exchange })}`, opts),
+  getOutlook: (symbol, exchange, opts) =>
+    fetchJson(`/api/stocks/${encodeURIComponent(symbol)}/outlook${buildQuery({ exchange })}`, opts),
   exportCsvUrl: (symbol, exchange) =>
     `/api/stocks/${encodeURIComponent(symbol)}/export.csv${buildQuery({ exchange })}`,
 };

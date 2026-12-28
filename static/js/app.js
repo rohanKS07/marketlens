@@ -872,7 +872,8 @@ async function renderDetail(symbol, exchange) {
     <nav class="section-nav" aria-label="Jump to section">
       <a href="#sec-overview">Overview</a>
       <a href="#sec-chart">Price Chart</a>
-      <a href="#sec-analysis">Movement Analysis</a>
+      <a href="#sec-analysis">Why Moving</a>
+      <a href="#sec-outlook">Future Scope</a>
       <a href="#sec-technicals">Technicals</a>
       <a href="#sec-financials">Financials</a>
       <a href="#sec-peers">Peers</a>
@@ -934,12 +935,26 @@ async function renderDetail(symbol, exchange) {
       <section id="sec-analysis" class="card">
         <div class="section-header">
           <div>
-            <h2 class="section-title">Evidence-Based Price-Movement Analysis</h2>
-            <p class="section-subtitle">Separates verified facts, cautious data-supported interpretations, and explicit uncertainty.</p>
+            <h2 class="section-title">Why the Price Moved (Evidence-Based Analysis)</h2>
+            <p class="section-subtitle">Groups observed upward tailwinds, downward headwinds, and market context with exact source citations.</p>
           </div>
           <div id="analysis-badges"></div>
         </div>
         <div id="analysis-content">
+          <div class="skeleton-card" style="height:220px;"></div>
+        </div>
+      </section>
+
+      <!-- Future Scope & Scenario Outlook -->
+      <section id="sec-outlook" class="card">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Future Scope &amp; Scenario Outlook</h2>
+            <p class="section-subtitle">Condition-based Bull / Base / Bear research framework grounded in fundamentals — NOT a price forecast or buy/sell call.</p>
+          </div>
+          <div id="outlook-badges"></div>
+        </div>
+        <div id="outlook-content">
           <div class="skeleton-card" style="height:220px;"></div>
         </div>
       </section>
@@ -1084,11 +1099,90 @@ async function renderDetail(symbol, exchange) {
 }
 
 async function loadResearchPanels(symbol, exchange, fallbackCurrency) {
-  const [finRes, techRes, peerRes] = await Promise.allSettled([
+  const [finRes, techRes, peerRes, outlookRes] = await Promise.allSettled([
     api.getFinancials(symbol, exchange),
     api.getTechnicals(symbol, exchange),
     api.getPeers(symbol, exchange),
+    api.getOutlook(symbol, exchange),
   ]);
+
+  // 0. Future Scope & Scenario Outlook
+  const outlookEl = document.getElementById("outlook-content");
+  const outlookBadgesEl = document.getElementById("outlook-badges");
+  if (outlookEl) {
+    if (outlookRes.status === "fulfilled") {
+      const o = outlookRes.value;
+      if (outlookBadgesEl) {
+        const cls = o.data_completeness === "rich" ? "badge-live" : o.data_completeness === "moderate" ? "badge-delayed" : "badge-stale";
+        outlookBadgesEl.innerHTML = `<span class="badge ${cls}">${escapeHtml(o.data_completeness.toUpperCase())} DATA COVERAGE</span>`;
+      }
+      const renderFactorList = (items, emptyText) =>
+        items && items.length
+          ? `<ul class="pc-list">${items
+              .map(
+                (f) => `<li><strong>${escapeHtml(f.title)}:</strong> ${escapeHtml(f.reasoning)}${f.metric_reference ? ` <span class="badge badge-neutral" style="font-size:10px;">${escapeHtml(f.metric_reference)}</span>` : ""}</li>`
+              )
+              .join("")}</ul>`
+          : `<p class="evidence-body">${escapeHtml(emptyText)}</p>`;
+
+      const scenariosHtml = (o.scenarios || [])
+        .map(
+          (sc) => `
+          <div class="scenario-card is-${escapeHtml(sc.scenario)}">
+            <h4>${escapeHtml(sc.title)}</h4>
+            <p class="evidence-body" style="margin:0;">${escapeHtml(sc.thesis)}</p>
+            <ul class="scenario-list">
+              ${(sc.key_conditions || []).map((c) => `<li>${escapeHtml(c)}</li>`).join("")}
+            </ul>
+          </div>
+        `
+        )
+        .join("");
+
+      const monitorHtml = (o.monitor_next || [])
+        .map(
+          (m) => `
+          <div class="monitor-item">
+            <strong>${escapeHtml(m.title)}</strong>
+            <div style="color:var(--ink-secondary);margin-top:3px;">${escapeHtml(m.reasoning)}</div>
+          </div>
+        `
+        )
+        .join("");
+
+      outlookEl.innerHTML = `
+        <div class="analysis-summary-box">
+          <p class="analysis-summary-text">${escapeHtml(o.headline)}</p>
+          <p style="margin:4px 0 0;font-size:12.5px;color:var(--ink-secondary);">${escapeHtml(o.horizon_note)}</p>
+        </div>
+
+        <div class="pros-cons-grid" style="margin-top:0;">
+          <div class="pc-box is-pros">
+            <h3>Long-Term Growth Drivers</h3>
+            ${renderFactorList(o.growth_drivers, "No major growth drivers flagged from available metrics.")}
+          </div>
+          <div class="pc-box is-cons">
+            <h3>Key Risks &amp; Constraints</h3>
+            ${renderFactorList(o.key_risks, "No major ratio risks flagged from available metrics.")}
+          </div>
+        </div>
+
+        <h3 style="margin:16px 0 4px;font-size:14.5px;">Condition-Based Scenarios (Qualitative — No Price Targets)</h3>
+        <div class="scenarios-grid">${scenariosHtml}</div>
+
+        <h3 style="margin:14px 0 4px;font-size:14.5px;">What to Monitor Next</h3>
+        <div class="monitor-grid">${monitorHtml}</div>
+
+        <div class="validation-strip">
+          <span><strong>Uncertainties:</strong> ${escapeHtml((o.uncertainties || []).join(" · "))}</span>
+          <span>${escapeHtml(o.disclaimer)}</span>
+        </div>
+        ${renderSourceFooter(o.meta)}
+      `;
+    } else {
+      outlookEl.innerHTML = `<p style="color:var(--ink-muted);margin:0;">Future scope outlook unavailable: ${escapeHtml(outlookRes.reason?.message || "")}</p>`;
+    }
+  }
 
   // 1. Technicals panel
   const techEl = document.getElementById("technicals-content");
@@ -1474,11 +1568,57 @@ async function loadHistoryAndAnalysis(symbol, exchange, fallbackCurrency) {
       ? `<ul class="uncertainty-list">${uncItems.map((u) => `<li>${escapeHtml(u)}</li>`).join("")}</ul>`
       : `<p class="evidence-body">None reported.</p>`;
 
+    // Directional "Why increasing / Why decreasing" driver breakdown
+    const allDrivers = a.drivers || [];
+    const upDrivers = allDrivers.filter((d) => d.direction === "upward");
+    const downDrivers = allDrivers.filter((d) => d.direction === "downward");
+    const ctxDrivers = allDrivers.filter((d) => d.direction === "context");
+    const renderDriverCards = (list, emptyMsg) =>
+      list.length
+        ? list
+            .map(
+              (d) => `
+              <div class="driver-card">
+                <div class="driver-card-head">
+                  <span class="badge badge-neutral" style="font-size:10px;">${escapeHtml(d.theme_tag)}</span>
+                  ${(d.citation_ids || []).map((cid) => `<button type="button" class="cite-chip" data-cite="${escapeHtml(cid)}">[${escapeHtml(cid)}]</button>`).join("")}
+                </div>
+                <strong style="display:block;font-size:12.6px;margin-bottom:3px;">${escapeHtml(d.title)}</strong>
+                <div style="color:var(--ink-secondary);font-size:12px;">${escapeHtml(d.reasoning)}</div>
+                ${d.source_name ? `<div style="font-size:11px;color:var(--ink-muted);margin-top:4px;">${escapeHtml(d.source_name)}</div>` : ""}
+              </div>
+            `
+            )
+            .join("")
+        : `<p class="evidence-body" style="margin:0;">${escapeHtml(emptyMsg)}</p>`;
+
+    const driversSectionHtml = allDrivers.length
+      ? `
+        ${a.directional_summary ? `<div class="drivers-banner">${escapeHtml(a.directional_summary)}</div>` : ""}
+        <div class="drivers-grid">
+          <div class="driver-col is-up">
+            <h3><span>▲ Upward Factors</span><span>${upDrivers.length}</span></h3>
+            ${renderDriverCards(upDrivers, "No clear upward catalysts identified in this window.")}
+          </div>
+          <div class="driver-col is-down">
+            <h3><span>▼ Downward Factors</span><span>${downDrivers.length}</span></h3>
+            ${renderDriverCards(downDrivers, "No clear downward headwinds identified in this window.")}
+          </div>
+          <div class="driver-col is-ctx">
+            <h3><span>• Market &amp; Context</span><span>${ctxDrivers.length}</span></h3>
+            ${renderDriverCards(ctxDrivers, "No neutral context factors recorded.")}
+          </div>
+        </div>
+      `
+      : "";
+
     analysisEl.innerHTML = `
       <div class="analysis-summary-box ${a.insufficient_evidence ? "is-insufficient" : ""}">
         <p class="analysis-summary-text">${escapeHtml(a.summary)}</p>
         ${a.insufficient_reason ? `<p style="margin:4px 0 0;font-size:12.8px;">${escapeHtml(a.insufficient_reason)}</p>` : ""}
       </div>
+
+      ${driversSectionHtml}
 
       <div class="analysis-columns">
         <div class="analysis-panel analysis-panel-obs">

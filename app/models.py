@@ -285,6 +285,8 @@ class PriceMovementAnalysis(BaseModel):
     summary: str
     observations: list[ObservationItem] = Field(default_factory=list)
     interpretations: list[InterpretationItem] = Field(default_factory=list)
+    drivers: list[PriceDriverItem] = Field(default_factory=list)
+    directional_summary: str | None = None
     uncertainties: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     validation: ValidationReport
@@ -513,4 +515,58 @@ class PeerComparisonResponse(BaseModel):
     sector: str | None = None
     peers: list[PeerComparisonRow] = Field(default_factory=list)
     median: PeerComparisonRow | None = None
+    meta: SourceMeta
+
+
+class PriceDriverItem(BaseModel):
+    """Single directional factor explaining price strength, weakness, or context."""
+
+    direction: Literal["upward", "downward", "context"]
+    category: Literal["market", "sector", "technical", "volume", "news_theme", "fundamental", "valuation"]
+    theme_tag: str
+    title: str
+    reasoning: str
+    citation_ids: list[str] = Field(default_factory=list)
+    source_name: str | None = None
+    source_url: str | None = None
+    timestamp: datetime | None = None
+
+
+class ScenarioOutlook(BaseModel):
+    """Condition-based research scenario (no invented target prices or advice)."""
+
+    scenario: Literal["bull", "base", "bear"]
+    title: str
+    thesis: str
+    key_conditions: list[str] = Field(default_factory=list)
+
+
+class OutlookFactor(BaseModel):
+    """Evidence-backed growth driver or risk factor for future scope."""
+
+    kind: Literal["growth_driver", "risk", "monitor"]
+    title: str
+    reasoning: str
+    metric_reference: str | None = None
+
+
+class FutureScopeReport(BaseModel):
+    """Structured, non-advisory future scope & scenario outlook grounded in sourced data."""
+
+    symbol: str
+    exchange: str
+    sector: str | None = None
+    headline: str
+    horizon_note: str = "Medium-to-long-term qualitative framework (1–3 years); NOT a price prediction or investment recommendation."
+    growth_drivers: list[OutlookFactor] = Field(default_factory=list)
+    key_risks: list[OutlookFactor] = Field(default_factory=list)
+    scenarios: list[ScenarioOutlook] = Field(default_factory=list)
+    monitor_next: list[OutlookFactor] = Field(default_factory=list)
+    uncertainties: list[str] = Field(default_factory=list)
+    data_completeness: Literal["rich", "moderate", "limited"] = "limited"
+    disclaimer: str = (
+        "Informational research framework only — not investment advice, a price target, "
+        "or a buy/sell recommendation. Future business performance depends on macro, "
+        "regulatory, competitive, and execution factors outside historical data."
+    )
     meta: SourceMeta

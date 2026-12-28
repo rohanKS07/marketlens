@@ -11,12 +11,14 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from app import __version__
 from app.analysis.analyzer import analyze_price_movement
+from app.analysis.outlook import build_future_scope, build_price_drivers
 from app.config import Settings, get_settings
 from app.models import (
     ApiErrorResponse,
     BenchmarkSeries,
     DataStatus,
     FacetsResponse,
+    FutureScopeReport,
     HistoryResponse,
     PeerComparisonResponse,
     PriceMovementAnalysis,
@@ -270,11 +272,84 @@ async def get_stock_analysis(
     except ProviderError:
         events_resp = None
 
-    return await analyze_price_movement(
+    analysis = await analyze_price_movement(
         settings=settings,
         history=history,
         quote=quote,
         events_response=events_resp,
+    )
+    # Enrich with directional "Why rising / Why falling" breakdown using sourced technicals & fundamentals
+    technicals = None
+    fundamentals = None
+    try:
+        technicals = await manager.get_technicals(clean_sym, exchange=clean_exc)
+    except ProviderError:
+        technicals = None
+    try:
+        fundamentals = await manager.get_fundamentals(clean_sym, exchange=clean_exc)
+    except ProviderError:
+        fundamentals = None
+
+    drivers, directional_summary = build_price_drivers(
+        symbol=analysis.symbol,
+        price_change_pct=analysis.price_change_percent,
+        observations=analysis.observations,
+        technicals=technicals,
+        fundamentals=fundamentals,
+    )
+    return analysis.model_copy(
+        update={
+            "drivers": drivers,
+            "directional_summary": directional_summary,
+        }
+    )
+
+
+@router.get("/stocks/{symbol}/outlook", response_model=FutureScopeReport)
+async def get_stock_outlook(
+    symbol: str,
+    exchange: str | None = Query(default=None, max_length=24),
+    manager: ProviderManager = Depends(get_manager),
+):
+    """Return structured, non-advisory Future Scope & Bull/Base/Bear scenario framework."""
+    clean_sym = _validate_symbol(symbol)
+    clean_exc = _validate_filter(exchange, "exchange")
+    try:
+        detail = await manager.get_stock_detail(clean_sym, exchange=clean_exc)
+    except ProviderError as exc:
+        return _provider_error_response(exc)
+
+    financials = None
+    technicals = None
+    peers = None
+    try:
+        financials = await manager.get_financials(clean_sym, exchange=clean_exc)
+    except ProviderError:
+        financials = None
+    try:
+        technicals = await manager.get_technicals(clean_sym, exchange=clean_exc)
+    except ProviderError:
+        technicals = None
+    try:
+        peers = await manager.get_peers(clean_sym, exchange=clean_exc)
+    except ProviderError:
+        peers = None
+
+    meta = (
+        (financials.meta if financials else None)
+        or (detail.fundamentals.meta if detail.fundamentals else None)
+        or (detail.quote.meta if detail.quote else None)
+        or (detail.profile.meta if detail.profile else None)
+    )
+    return build_future_scope(
+        symbol=detail.symbol,
+        exchange=detail.exchange,
+        profile=detail.profile,
+        fundamentals=detail.fundamentals,
+        financials=financials,
+        technicals=technicals,
+        peers=peers,
+        meta=meta,
     )
 
 
