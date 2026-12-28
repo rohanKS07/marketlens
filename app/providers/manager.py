@@ -15,12 +15,15 @@ from app.models import (
     FacetsResponse,
     Fundamentals,
     HistoryResponse,
+    PeerComparisonResponse,
     ProviderCapabilities,
     Quote,
     RangeOption,
     SourceMeta,
     StockDetailResponse,
+    StockFinancialsResponse,
     StockSummary,
+    TechnicalSummaryResponse,
 )
 from app.providers.alpha_vantage import AlphaVantageProvider
 from app.providers.base import (
@@ -369,6 +372,42 @@ class ProviderManager:
             self._settings.cache_ttl_events_seconds,
             lambda: self.active_provider.get_events(norm, exchange=ex_key or None),
             meta_updater=lambda e, ca: e.model_copy(update={"meta": self._mark_cached(e.meta, ca)}),
+        )
+
+    async def get_financials(
+        self, symbol: str, exchange: str | None = None
+    ) -> StockFinancialsResponse:
+        norm = symbol.strip().upper()
+        ex_key = (exchange or "").strip().upper()
+        return await self._cached_call(
+            f"{self._active_id}:financials:{ex_key}:{norm}",
+            self._settings.cache_ttl_profile_seconds,
+            lambda: self.active_provider.get_financials(norm, exchange=ex_key or None),
+            meta_updater=lambda f, ca: f.model_copy(update={"meta": self._mark_cached(f.meta, ca)}),
+        )
+
+    async def get_technicals(
+        self, symbol: str, exchange: str | None = None
+    ) -> TechnicalSummaryResponse:
+        norm = symbol.strip().upper()
+        ex_key = (exchange or "").strip().upper()
+        return await self._cached_call(
+            f"{self._active_id}:technicals:{ex_key}:{norm}",
+            self._settings.cache_ttl_history_seconds,
+            lambda: self.active_provider.get_technicals(norm, exchange=ex_key or None),
+            meta_updater=lambda t, ca: t.model_copy(update={"meta": self._mark_cached(t.meta, ca)}),
+        )
+
+    async def get_peers(
+        self, symbol: str, exchange: str | None = None
+    ) -> PeerComparisonResponse:
+        norm = symbol.strip().upper()
+        ex_key = (exchange or "").strip().upper()
+        return await self._cached_call(
+            f"{self._active_id}:peers:{ex_key}:{norm}",
+            self._settings.cache_ttl_events_seconds,
+            lambda: self.active_provider.get_peers(norm, exchange=ex_key or None),
+            meta_updater=lambda p, ca: p.model_copy(update={"meta": self._mark_cached(p.meta, ca)}),
         )
 
     async def get_market_pulse(self) -> list[BenchmarkSeries]:

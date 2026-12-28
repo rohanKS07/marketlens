@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from app import __version__
 from app.analysis.analyzer import analyze_price_movement
@@ -16,11 +18,14 @@ from app.models import (
     DataStatus,
     FacetsResponse,
     HistoryResponse,
+    PeerComparisonResponse,
     PriceMovementAnalysis,
     RangeOption,
     SearchResponse,
     ServiceStatusResponse,
     StockDetailResponse,
+    StockFinancialsResponse,
+    TechnicalSummaryResponse,
 )
 from app.providers.base import ProviderError, utc_now
 from app.providers.manager import ProviderManager
@@ -270,4 +275,97 @@ async def get_stock_analysis(
         history=history,
         quote=quote,
         events_response=events_resp,
+    )
+
+
+@router.get("/stocks/{symbol}/financials", response_model=StockFinancialsResponse)
+async def get_stock_financials(
+    symbol: str,
+    exchange: str | None = Query(default=None, max_length=24),
+    manager: ProviderManager = Depends(get_manager),
+):
+    """Fetch Screener/Groww-style quarterly, P&L, balance sheet, cash flow, shareholding & calendar."""
+    clean_sym = _validate_symbol(symbol)
+    clean_exc = _validate_filter(exchange, "exchange")
+    try:
+        return await manager.get_financials(clean_sym, exchange=clean_exc)
+    except ProviderError as exc:
+        return _provider_error_response(exc)
+
+
+@router.get("/stocks/{symbol}/technicals", response_model=TechnicalSummaryResponse)
+async def get_stock_technicals(
+    symbol: str,
+    exchange: str | None = Query(default=None, max_length=24),
+    manager: ProviderManager = Depends(get_manager),
+):
+    """Compute moving averages, RSI(14), MACD, and classic pivot levels from OHLCV history."""
+    clean_sym = _validate_symbol(symbol)
+    clean_exc = _validate_filter(exchange, "exchange")
+    try:
+        return await manager.get_technicals(clean_sym, exchange=clean_exc)
+    except ProviderError as exc:
+        return _provider_error_response(exc)
+
+
+@router.get("/stocks/{symbol}/peers", response_model=PeerComparisonResponse)
+async def get_stock_peers(
+    symbol: str,
+    exchange: str | None = Query(default=None, max_length=24),
+    manager: ProviderManager = Depends(get_manager),
+):
+    """Return same-sector peer comparison table with median row."""
+    clean_sym = _validate_symbol(symbol)
+    clean_exc = _validate_filter(exchange, "exchange")
+    try:
+        return await manager.get_peers(clean_sym, exchange=clean_exc)
+    except ProviderError as exc:
+        return _provider_error_response(exc)
+
+
+@router.get("/stocks/{symbol}/export.csv")
+async def export_stock_csv(
+    symbol: str,
+    exchange: str | None = Query(default=None, max_length=24),
+    manager: ProviderManager = Depends(get_manager),
+):
+    """Export key ratios and multi-year financial statements as Excel-compatible CSV."""
+    clean_sym = _validate_symbol(symbol)
+    clean_exc = _validate_filter(exchange, "exchange")
+    try:
+        detail = await manager.get_stock_detail(clean_sym, exchange=clean_exc)
+        fin = await manager.get_financials(clean_sym, exchange=clean_exc)
+    except ProviderError as exc:
+        return _provider_error_response(exc)
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["MarketLens Research Export (Informational Only - Not Investment Advice)"])
+    writer.writerow(["Symbol", detail.symbol, "Exchange", detail.exchange])
+    if detail.quote:
+        writer.writerow(["Latest Price", detail.quote.price, "Currency", detail.quote.currency or ""])
+        writer.writerow(["Source Status", detail.quote.meta.data_status.value, "Source", detail.quote.meta.source_name])
+    writer.writerow([])
+
+    if detail.fundamentals and detail.fundamentals.metrics:
+        writer.writerow(["Key Ratios"])
+        writer.writerow(["Metric", "Value", "Period"])
+        for m in detail.fundamentals.metrics:
+            writer.writerow([m.label, m.value if m.value is not None else "N/A", m.period or ""])
+        writer.writerow([])
+
+    for stmt in (fin.quarterly_income, fin.annual_income, fin.balance_sheet, fin.cash_flow):
+        if stmt.available and stmt.rows:
+            writer.writerow([f"{stmt.title} ({stmt.currency or ''})"])
+            writer.writerow(["Line Item"] + stmt.periods)
+            for row in stmt.rows:
+                writer.writerow([row.label] + [v if v is not None else "N/A" for v in row.values])
+            writer.writerow([])
+
+    buf.seek(0)
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", clean_sym)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}_marketlens.csv"'},
     )

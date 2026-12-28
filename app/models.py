@@ -373,3 +373,144 @@ class ApiErrorResponse(BaseModel):
     message: str
     details: dict[str, object] | None = None
     retry_after_seconds: int | None = None
+
+
+class FinancialRow(BaseModel):
+    """Single row in a Quarterly, P&L, Balance Sheet, or Cash Flow table."""
+
+    label: str
+    values: list[float | None] = Field(default_factory=list)
+    is_highlight: bool = False
+    unit: Literal["currency_large", "currency", "percent", "ratio"] = "currency_large"
+
+
+class FinancialStatement(BaseModel):
+    """Tabular financial statement (Screener-inspired)."""
+
+    title: str
+    periods: list[str] = Field(default_factory=list)
+    rows: list[FinancialRow] = Field(default_factory=list)
+    currency: str | None = None
+    available: bool = True
+    notes: str | None = None
+
+
+class GrowthMetric(BaseModel):
+    """Computed compounded or YoY growth readout."""
+
+    category: Literal["sales", "profit", "price"]
+    label: str
+    period: str
+    value_percent: float | None = None
+
+
+class ShareholdingSnapshot(BaseModel):
+    """High-level ownership breakdown sourced from provider disclosures."""
+
+    insiders_percent: float | None = None
+    institutions_percent: float | None = None
+    institutions_float_percent: float | None = None
+    public_other_percent: float | None = None
+    institutions_count: int | None = None
+    available: bool = True
+    notes: str | None = None
+
+
+class CorporateCalendarEvent(BaseModel):
+    """Upcoming earnings or dividend calendar date."""
+
+    event_type: Literal["earnings", "dividend", "ex_dividend"]
+    label: str
+    date_str: str
+    details: str | None = None
+
+
+class ProsConsItem(BaseModel):
+    """Objective threshold-based observation derived purely from reported metrics."""
+
+    kind: Literal["pro", "con"]
+    statement: str
+    basis: str
+
+
+class StockFinancialsResponse(BaseModel):
+    """Complete Screener/Groww-style fundamentals & statements payload."""
+
+    symbol: str
+    exchange: str
+    currency: str | None = None
+    quarterly_income: FinancialStatement
+    annual_income: FinancialStatement
+    balance_sheet: FinancialStatement
+    cash_flow: FinancialStatement
+    growth_metrics: list[GrowthMetric] = Field(default_factory=list)
+    shareholding: ShareholdingSnapshot
+    calendar_events: list[CorporateCalendarEvent] = Field(default_factory=list)
+    pros: list[ProsConsItem] = Field(default_factory=list)
+    cons: list[ProsConsItem] = Field(default_factory=list)
+    meta: SourceMeta
+
+
+class TechnicalIndicator(BaseModel):
+    """Individual technical indicator readout computed from OHLCV history."""
+
+    name: str
+    value: float | None = None
+    formatted: str
+    stance: Literal["bullish", "neutral", "bearish", "unavailable"]
+    note: str | None = None
+
+
+class PivotLevels(BaseModel):
+    """Classic daily pivot support & resistance levels."""
+
+    pivot: float | None = None
+    r1: float | None = None
+    r2: float | None = None
+    s1: float | None = None
+    s2: float | None = None
+
+
+class TechnicalSummaryResponse(BaseModel):
+    """Deterministic technical indicator summary (informational, not trade signals)."""
+
+    symbol: str
+    exchange: str
+    currency: str | None = None
+    latest_close: float | None = None
+    bullish_count: int = 0
+    neutral_count: int = 0
+    bearish_count: int = 0
+    moving_averages: list[TechnicalIndicator] = Field(default_factory=list)
+    oscillators: list[TechnicalIndicator] = Field(default_factory=list)
+    pivots: PivotLevels
+    meta: SourceMeta
+
+
+class PeerComparisonRow(BaseModel):
+    """Row inside the Screener-style peer comparison table."""
+
+    symbol: str
+    name: str
+    exchange: str
+    currency: str | None = None
+    latest_price: float | None = None
+    change_percent: float | None = None
+    market_cap: float | None = None
+    pe_ratio: float | None = None
+    pb_ratio: float | None = None
+    roe: float | None = None
+    dividend_yield: float | None = None
+    is_current: bool = False
+    data_status: DataStatus = DataStatus.UNAVAILABLE
+
+
+class PeerComparisonResponse(BaseModel):
+    """Same-sector peer comparison with computed median row."""
+
+    symbol: str
+    exchange: str
+    sector: str | None = None
+    peers: list[PeerComparisonRow] = Field(default_factory=list)
+    median: PeerComparisonRow | None = None
+    meta: SourceMeta

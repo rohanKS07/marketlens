@@ -22,6 +22,8 @@ export class MarketChart {
     this.mode = options.mode || "area"; // "area" | "candle"
     this.showBenchmark = Boolean(options.showBenchmark);
     this.showSector = Boolean(options.showSector);
+    this.showSma20 = Boolean(options.showSma20);
+    this.showSma50 = Boolean(options.showSma50);
     this.hoverIndex = null;
 
     this.container.innerHTML = "";
@@ -56,11 +58,25 @@ export class MarketChart {
     this.draw();
   }
 
-  setOptions({ mode, showBenchmark, showSector }) {
+  setOptions({ mode, showBenchmark, showSector, showSma20, showSma50 }) {
     if (mode) this.mode = mode;
     if (typeof showBenchmark === "boolean") this.showBenchmark = showBenchmark;
     if (typeof showSector === "boolean") this.showSector = showSector;
+    if (typeof showSma20 === "boolean") this.showSma20 = showSma20;
+    if (typeof showSma50 === "boolean") this.showSma50 = showSma50;
     this.draw();
+  }
+
+  _computeSma(period) {
+    const pts = this.history.points;
+    const out = new Array(pts.length).fill(null);
+    let sum = 0;
+    for (let i = 0; i < pts.length; i++) {
+      sum += pts[i].close;
+      if (i >= period) sum -= pts[i - period].close;
+      if (i >= period - 1) out[i] = sum / period;
+    }
+    return out;
   }
 
   destroy() {
@@ -378,6 +394,32 @@ export class MarketChart {
         else ctx.lineTo(x, y);
       });
       ctx.stroke();
+    }
+
+    // Optional Moving Average overlays (SMA 20 / SMA 50) when displaying price (not normalized %)
+    if (!normalized && (this.showSma20 || this.showSma50)) {
+      const drawMa = (vals, color) => {
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        let started = false;
+        vals.forEach((v, i) => {
+          if (v === null) return;
+          const x = xAt(i);
+          const y = yAt(v);
+          if (!started) {
+            ctx.moveTo(x, y);
+            started = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
+        });
+        ctx.stroke();
+        ctx.restore();
+      };
+      if (this.showSma20) drawMa(this._computeSma(20), "#e07a16");
+      if (this.showSma50) drawMa(this._computeSma(50), "#8b5cf6");
     }
 
     // X-axis date ticks

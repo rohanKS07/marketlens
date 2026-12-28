@@ -20,11 +20,18 @@ import {
   setTimezone,
 } from "./format.js";
 import {
+  getWatchlist,
+  isWatchlisted,
   renderDetailSkeleton,
   renderDiscoverySkeleton,
+  renderFinancialBars,
+  renderRangeBar,
+  renderShareholdingDonut,
   renderSourceFooter,
   renderSourcesModalContent,
   renderSparkline,
+  renderStatementTable,
+  toggleWatchlist,
 } from "./ui.js";
 
 const state = {
@@ -39,11 +46,17 @@ const state = {
     exchange: "",
     sort: "name",
   },
+  onlyWatchlist: false,
   viewMode: "table", // "table" | "cards"
   selectedRange: "1M",
   chartMode: "area",
   showBenchmark: true,
   showSector: false,
+  showSma20: false,
+  showSma50: false,
+  stmtTab: "quarterly", // "quarterly" | "annual" | "balance" | "cashflow"
+  finBarMetric: "revenue", // "revenue" | "profit"
+  finBarPeriod: "annual", // "quarterly" | "annual"
   activeChart: null,
   searchTimer: null,
   searchAbort: null,
@@ -397,11 +410,13 @@ async function renderHome() {
     : "";
 
   const facets = state.facets;
+  const savedCount = getWatchlist().length;
   const sectorChips = facets?.sectors?.length
     ? [
-        `<button type="button" class="chip ${!state.filters.sector ? "active" : ""}" data-sector="">All Sectors <span class="chip-count">${facets.total_stocks}</span></button>`,
+        `<button type="button" class="chip ${!state.filters.sector && !state.onlyWatchlist ? "active" : ""}" data-sector="">All Sectors <span class="chip-count">${facets.total_stocks}</span></button>`,
+        `<button type="button" id="chip-watchlist" class="chip ${state.onlyWatchlist ? "active" : ""}" title="Show only your saved stocks (stored locally in this browser)">★ Watchlist <span class="chip-count">${savedCount}</span></button>`,
         ...facets.sectors.map(
-          (s) => `<button type="button" class="chip ${state.filters.sector === s.name ? "active" : ""}" data-sector="${escapeHtml(s.name)}" title="${escapeHtml(s.description || "")}">${escapeHtml(s.name)} <span class="chip-count">${s.count}</span></button>`
+          (s) => `<button type="button" class="chip ${state.filters.sector === s.name && !state.onlyWatchlist ? "active" : ""}" data-sector="${escapeHtml(s.name)}" title="${escapeHtml(s.description || "")}">${escapeHtml(s.name)} <span class="chip-count">${s.count}</span></button>`
         ),
       ].join("")
     : `<span style="font-size:12.5px;color:var(--ink-muted);">Sector browsing is unavailable for the current live provider lookup mode. Use the search bar above to query any ticker.</span>`;
@@ -480,13 +495,22 @@ async function renderHome() {
   // Wire filter controls
   document.getElementById("filter-sort").value = state.filters.sort;
 
-  document.querySelectorAll("#sector-chips .chip").forEach((btn) => {
+  document.querySelectorAll("#sector-chips .chip[data-sector]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      state.onlyWatchlist = false;
       state.filters.sector = btn.dataset.sector || "";
       document.querySelectorAll("#sector-chips .chip").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       loadDiscoveryResults();
     });
+  });
+
+  document.getElementById("chip-watchlist")?.addEventListener("click", (ev) => {
+    state.onlyWatchlist = !state.onlyWatchlist;
+    if (state.onlyWatchlist) state.filters.sector = "";
+    document.querySelectorAll("#sector-chips .chip").forEach((b) => b.classList.remove("active"));
+    ev.currentTarget.classList.toggle("active", state.onlyWatchlist);
+    loadDiscoveryResults();
   });
 
   ["exchange", "domain", "industry", "sort"].forEach((key) => {
@@ -575,7 +599,11 @@ async function loadDiscoveryResults() {
     return;
   }
 
-  const items = res.results || [];
+  let items = res.results || [];
+  if (state.onlyWatchlist) {
+    const saved = new Set(getWatchlist());
+    items = items.filter((s) => saved.has(String(s.symbol).toUpperCase()));
+  }
   const tz = getTimezone();
 
   if (!items.length) {
@@ -826,6 +854,13 @@ async function renderDetail(symbol, exchange) {
           ${p?.industry ? `<span class="badge badge-neutral">${escapeHtml(p.industry)}</span>` : ""}
           ${q ? renderStatusBadge(q.meta?.data_status, q.meta?.is_stale) : renderStatusBadge("unavailable")}
         </div>
+        <div class="detail-actions">
+          ${detail.symbol.endsWith(".NS") ? `<button type="button" class="btn" id="switch-ex-btn" data-href="${escapeHtml(stockHref(detail.symbol.replace(/\.NS$/, ".BO"), "BSE"))}">Switch to BSE</button>` : ""}
+          ${detail.symbol.endsWith(".BO") ? `<button type="button" class="btn" id="switch-ex-btn" data-href="${escapeHtml(stockHref(detail.symbol.replace(/\.BO$/, ".NS"), "NSE"))}">Switch to NSE</button>` : ""}
+          <button type="button" class="btn watch-btn ${isWatchlisted(detail.symbol) ? "is-saved" : ""}" id="watchlist-toggle-btn">${isWatchlisted(detail.symbol) ? "★ Saved" : "☆ Watchlist"}</button>
+          <a class="btn" href="${escapeHtml(api.exportCsvUrl(detail.symbol, detail.exchange))}" download>⬇ Export CSV</a>
+          <button type="button" class="btn" id="share-link-btn">Share</button>
+        </div>
       </div>
       <div class="detail-price-box">
         <div class="detail-price">${escapeHtml(q ? formatPrice(q.price, currency) : "N/A")}</div>
@@ -835,14 +870,37 @@ async function renderDetail(symbol, exchange) {
     </section>
 
     <nav class="section-nav" aria-label="Jump to section">
+      <a href="#sec-overview">Overview</a>
       <a href="#sec-chart">Price Chart</a>
       <a href="#sec-analysis">Movement Analysis</a>
-      <a href="#sec-fundamentals">Fundamentals &amp; Ratios</a>
-      <a href="#sec-profile">Company Profile</a>
-      <a href="#sec-events">Events &amp; Filings</a>
+      <a href="#sec-technicals">Technicals</a>
+      <a href="#sec-financials">Financials</a>
+      <a href="#sec-peers">Peers</a>
+      <a href="#sec-ownership">Ownership &amp; Events</a>
+      <a href="#sec-events">News</a>
     </nav>
 
     <div class="detail-stack">
+      <!-- Groww-style Performance Range Bars & Snapshot -->
+      <section id="sec-overview" class="card">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Performance &amp; Session Snapshot</h2>
+            <p class="section-subtitle">Intraday and 52-week trading ranges with current price position.</p>
+          </div>
+        </div>
+        <div class="range-bars-grid">
+          ${renderRangeBar("Today's Range", q?.day_low, q?.day_high, q?.price, currency)}
+          ${renderRangeBar("52-Week Range", q?.low_52w, q?.high_52w, q?.price, currency)}
+        </div>
+        <div class="chart-stats-strip">
+          <div class="chart-stat"><div class="chart-stat-label">Open</div><div class="chart-stat-value">${escapeHtml(q ? formatPrice(q.open, currency) : "N/A")}</div></div>
+          <div class="chart-stat"><div class="chart-stat-label">Prev. Close</div><div class="chart-stat-value">${escapeHtml(q ? formatPrice(q.previous_close, currency) : "N/A")}</div></div>
+          <div class="chart-stat"><div class="chart-stat-label">Volume</div><div class="chart-stat-value">${escapeHtml(q ? formatVolume(q.volume) : "N/A")}</div></div>
+          <div class="chart-stat"><div class="chart-stat-label">52W High / Low</div><div class="chart-stat-value">${escapeHtml(q && q.high_52w !== null ? `${formatPrice(q.high_52w, currency)} / ${formatPrice(q.low_52w, currency)}` : "N/A")}</div></div>
+        </div>
+      </section>
+
       <!-- Price Chart -->
       <section id="sec-chart" class="card">
         <div class="section-header">
@@ -886,7 +944,7 @@ async function renderDetail(symbol, exchange) {
         </div>
       </section>
 
-      <!-- Fundamentals -->
+      <!-- Fundamentals + Screener-style Pros/Cons -->
       <section id="sec-fundamentals" class="card">
         <div class="section-header">
           <div>
@@ -895,6 +953,52 @@ async function renderDetail(symbol, exchange) {
           </div>
         </div>
         ${fundamentalsHtml}
+        <div id="pros-cons-container"></div>
+      </section>
+
+      <!-- Groww-style Technicals -->
+      <section id="sec-technicals" class="card">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Technical Indicators &amp; Pivot Levels</h2>
+            <p class="section-subtitle">Calculated deterministically from 1Y OHLCV history. Informational indicator readings — not buy/sell advice.</p>
+          </div>
+        </div>
+        <div id="technicals-content"><div class="skeleton-card" style="height:180px;"></div></div>
+      </section>
+
+      <!-- Screener + Groww Financial Statements Suite -->
+      <section id="sec-financials" class="card">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Financial Statements &amp; Growth</h2>
+            <p class="section-subtitle">Quarterly Results, Annual Profit &amp; Loss, Balance Sheet, Cash Flows, and Compounded Growth.</p>
+          </div>
+          <a class="btn" href="${escapeHtml(api.exportCsvUrl(detail.symbol, detail.exchange))}" download>⬇ Export CSV</a>
+        </div>
+        <div id="financials-content"><div class="skeleton-card" style="height:260px;"></div></div>
+      </section>
+
+      <!-- Screener-style Peer Comparison -->
+      <section id="sec-peers" class="card">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Peer Comparison</h2>
+            <p class="section-subtitle">Same-sector equities side-by-side with computed peer median.</p>
+          </div>
+        </div>
+        <div id="peers-content"><div class="skeleton-card" style="height:180px;"></div></div>
+      </section>
+
+      <!-- Ownership & Corporate Calendar -->
+      <section id="sec-ownership" class="card">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Shareholding Pattern &amp; Corporate Calendar</h2>
+            <p class="section-subtitle">Reported ownership mix and upcoming earnings / ex-dividend dates.</p>
+          </div>
+        </div>
+        <div id="ownership-content"><div class="skeleton-card" style="height:160px;"></div></div>
       </section>
 
       <!-- Profile + Events -->
@@ -922,6 +1026,26 @@ async function renderDetail(symbol, exchange) {
   document.getElementById("detail-back-link")?.addEventListener("click", (e) => {
     e.preventDefault();
     navigate("/");
+  });
+
+  document.getElementById("switch-ex-btn")?.addEventListener("click", (e) => {
+    navigate(e.currentTarget.dataset.href);
+  });
+
+  document.getElementById("watchlist-toggle-btn")?.addEventListener("click", (e) => {
+    const saved = toggleWatchlist(detail.symbol);
+    e.currentTarget.classList.toggle("is-saved", saved);
+    e.currentTarget.textContent = saved ? "★ Saved" : "☆ Watchlist";
+  });
+
+  document.getElementById("share-link-btn")?.addEventListener("click", async (e) => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      e.currentTarget.textContent = "✓ Link Copied";
+      setTimeout(() => { e.currentTarget.textContent = "Share"; }, 1800);
+    } catch {
+      e.currentTarget.textContent = "Copy URL";
+    }
   });
 
   document.querySelectorAll(".range-btn").forEach((btn) => {
@@ -954,6 +1078,216 @@ async function renderDetail(symbol, exchange) {
   });
 
   await loadHistoryAndAnalysis(detail.symbol, detail.exchange, currency);
+  // Load Screener/Groww research panels concurrently without blocking main view
+  loadResearchPanels(detail.symbol, detail.exchange, currency);
+}
+
+async function loadResearchPanels(symbol, exchange, fallbackCurrency) {
+  const [finRes, techRes, peerRes] = await Promise.allSettled([
+    api.getFinancials(symbol, exchange),
+    api.getTechnicals(symbol, exchange),
+    api.getPeers(symbol, exchange),
+  ]);
+
+  // 1. Technicals panel
+  const techEl = document.getElementById("technicals-content");
+  if (techEl) {
+    if (techRes.status === "fulfilled") {
+      const t = techRes.value;
+      const tot = Math.max(1, t.bullish_count + t.neutral_count + t.bearish_count);
+      const stanceBadge = (st) => {
+        if (st === "bullish") return `<span class="badge badge-live">▲ Bullish</span>`;
+        if (st === "bearish") return `<span class="badge badge-unavailable">▼ Bearish</span>`;
+        if (st === "neutral") return `<span class="badge badge-neutral">• Neutral</span>`;
+        return `<span class="badge badge-neutral">N/A</span>`;
+      };
+      const renderIndTable = (title, items) => `
+        <div>
+          <h3 style="margin:0 0 8px;font-size:13.5px;">${escapeHtml(title)}</h3>
+          <div class="table-wrap">
+            <table class="data-table" style="min-width:0;">
+              <thead><tr><th>Indicator</th><th class="num">Value</th><th>Reading</th></tr></thead>
+              <tbody>
+                ${items.map((it) => `<tr><td><strong>${escapeHtml(it.name)}</strong><div style="font-size:11px;color:var(--ink-muted);">${escapeHtml(it.note || "")}</div></td><td class="num">${escapeHtml(it.formatted)}</td><td>${stanceBadge(it.stance)}</td></tr>`).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+      const p = t.pivots || {};
+      techEl.innerHTML = `
+        <div class="tech-summary-bar" aria-label="Technical indicator reading distribution">
+          <div class="tech-bar-bear" style="width:${((t.bearish_count / tot) * 100).toFixed(1)}%;"></div>
+          <div class="tech-bar-neut" style="width:${((t.neutral_count / tot) * 100).toFixed(1)}%;"></div>
+          <div class="tech-bar-bull" style="width:${((t.bullish_count / tot) * 100).toFixed(1)}%;"></div>
+        </div>
+        <div class="tech-counts">
+          <span style="color:var(--loss);">▼ Bearish: ${t.bearish_count}</span>
+          <span style="color:var(--neutral);">• Neutral: ${t.neutral_count}</span>
+          <span style="color:var(--gain);">▲ Bullish: ${t.bullish_count}</span>
+        </div>
+        <div class="tech-grid">
+          ${renderIndTable("Moving Averages", t.moving_averages || [])}
+          ${renderIndTable("Oscillators & Momentum", t.oscillators || [])}
+        </div>
+        <h3 style="margin:14px 0 6px;font-size:13.5px;">Classic Pivot Support &amp; Resistance</h3>
+        <div class="pivots-strip">
+          <div class="pivot-tile"><div class="pivot-lbl">S2</div><div class="pivot-val">${escapeHtml(formatPrice(p.s2, t.currency || fallbackCurrency))}</div></div>
+          <div class="pivot-tile"><div class="pivot-lbl">S1</div><div class="pivot-val">${escapeHtml(formatPrice(p.s1, t.currency || fallbackCurrency))}</div></div>
+          <div class="pivot-tile is-pivot"><div class="pivot-lbl">Pivot</div><div class="pivot-val">${escapeHtml(formatPrice(p.pivot, t.currency || fallbackCurrency))}</div></div>
+          <div class="pivot-tile"><div class="pivot-lbl">R1</div><div class="pivot-val">${escapeHtml(formatPrice(p.r1, t.currency || fallbackCurrency))}</div></div>
+          <div class="pivot-tile"><div class="pivot-lbl">R2</div><div class="pivot-val">${escapeHtml(formatPrice(p.r2, t.currency || fallbackCurrency))}</div></div>
+        </div>
+        ${renderSourceFooter(t.meta)}
+      `;
+    } else {
+      techEl.innerHTML = `<p style="color:var(--ink-muted);margin:0;">Technical indicators unavailable: ${escapeHtml(techRes.reason?.message || "")}</p>`;
+    }
+  }
+
+  // 2. Financials, Pros/Cons, Shareholding & Calendar
+  const finEl = document.getElementById("financials-content");
+  const pcEl = document.getElementById("pros-cons-container");
+  const ownEl = document.getElementById("ownership-content");
+  if (finRes.status === "fulfilled") {
+    const fin = finRes.value;
+    const cur = fin.currency || fallbackCurrency;
+
+    // Pros / Cons under fundamentals
+    if (pcEl && ((fin.pros && fin.pros.length) || (fin.cons && fin.cons.length))) {
+      pcEl.innerHTML = `
+        <div class="pros-cons-grid">
+          <div class="pc-box is-pros">
+            <h3>Observed Strengths</h3>
+            ${fin.pros.length ? `<ul class="pc-list">${fin.pros.map((x) => `<li>${escapeHtml(x.statement)} <small style="color:var(--ink-muted);">(${escapeHtml(x.basis)})</small></li>`).join("")}</ul>` : `<p class="evidence-body">No threshold-based strengths flagged from current metrics.</p>`}
+          </div>
+          <div class="pc-box is-cons">
+            <h3>Watchpoints</h3>
+            ${fin.cons.length ? `<ul class="pc-list">${fin.cons.map((x) => `<li>${escapeHtml(x.statement)} <small style="color:var(--ink-muted);">(${escapeHtml(x.basis)})</small></li>`).join("")}</ul>` : `<p class="evidence-body">No threshold-based watchpoints flagged from current metrics.</p>`}
+          </div>
+        </div>
+      `;
+    }
+
+    // Statements + Bars + CAGRs
+    const renderFinInner = () => {
+      if (!finEl) return;
+      const barStmt = state.finBarPeriod === "quarterly" ? fin.quarterly_income : fin.annual_income;
+      const stmtMap = {
+        quarterly: fin.quarterly_income,
+        annual: fin.annual_income,
+        balance: fin.balance_sheet,
+        cashflow: fin.cash_flow,
+      };
+      const growthHtml = fin.growth_metrics?.length
+        ? `<div class="cagr-grid">${fin.growth_metrics
+            .map(
+              (g) => `
+              <div class="ratio-tile">
+                <span class="ratio-label">${escapeHtml(g.label)} (${escapeHtml(g.period)})</span>
+                <span class="ratio-value">${renderDelta(null, g.value_percent)}</span>
+              </div>
+            `
+            )
+            .join("")}</div>`
+        : "";
+      finEl.innerHTML = `
+        <div class="chart-controls" style="margin-bottom:10px;">
+          <div class="segmented" role="group" aria-label="Bar chart metric">
+            <button type="button" data-bmetric="revenue" class="${state.finBarMetric === "revenue" ? "active" : ""}">Revenue</button>
+            <button type="button" data-bmetric="profit" class="${state.finBarMetric === "profit" ? "active" : ""}">Net Profit</button>
+          </div>
+          <div class="segmented" role="group" aria-label="Bar chart period">
+            <button type="button" data-bperiod="quarterly" class="${state.finBarPeriod === "quarterly" ? "active" : ""}">Quarterly</button>
+            <button type="button" data-bperiod="annual" class="${state.finBarPeriod === "annual" ? "active" : ""}">Yearly</button>
+          </div>
+        </div>
+        ${renderFinancialBars(barStmt, state.finBarMetric, cur)}
+        <div class="range-group" style="margin:12px 0;" role="tablist" aria-label="Financial statements">
+          <button type="button" class="range-btn ${state.stmtTab === "quarterly" ? "active" : ""}" data-stab="quarterly">Quarterly Results</button>
+          <button type="button" class="range-btn ${state.stmtTab === "annual" ? "active" : ""}" data-stab="annual">Profit &amp; Loss</button>
+          <button type="button" class="range-btn ${state.stmtTab === "balance" ? "active" : ""}" data-stab="balance">Balance Sheet</button>
+          <button type="button" class="range-btn ${state.stmtTab === "cashflow" ? "active" : ""}" data-stab="cashflow">Cash Flows</button>
+        </div>
+        ${renderStatementTable(stmtMap[state.stmtTab])}
+        ${growthHtml}
+        ${renderSourceFooter(fin.meta)}
+      `;
+      finEl.querySelectorAll("[data-bmetric]").forEach((b) => b.addEventListener("click", () => { state.finBarMetric = b.dataset.bmetric; renderFinInner(); }));
+      finEl.querySelectorAll("[data-bperiod]").forEach((b) => b.addEventListener("click", () => { state.finBarPeriod = b.dataset.bperiod; renderFinInner(); }));
+      finEl.querySelectorAll("[data-stab]").forEach((b) => b.addEventListener("click", () => { state.stmtTab = b.dataset.stab; renderFinInner(); }));
+    };
+    renderFinInner();
+
+    // Shareholding & Corporate Calendar
+    if (ownEl) {
+      const calHtml = fin.calendar_events?.length
+        ? `<div class="calendar-list">${fin.calendar_events
+            .map(
+              (c) => `
+              <div class="calendar-item">
+                <div><strong>${escapeHtml(c.label)}</strong><div style="font-size:11.5px;color:var(--ink-muted);">${escapeHtml(c.details || "")}</div></div>
+                <span class="badge badge-delayed">${escapeHtml(c.date_str)}</span>
+              </div>
+            `
+            )
+            .join("")}</div>`
+        : `<p style="color:var(--ink-muted);margin:0;">No upcoming earnings or ex-dividend dates reported by Yahoo Finance.</p>`;
+      ownEl.innerHTML = `
+        <div class="detail-two-col">
+          <div>
+            <h3 style="margin:0 0 10px;font-size:14px;">Shareholding Pattern</h3>
+            ${renderShareholdingDonut(fin.shareholding)}
+          </div>
+          <div>
+            <h3 style="margin:0 0 10px;font-size:14px;">Upcoming Corporate Calendar</h3>
+            ${calHtml}
+          </div>
+        </div>
+        ${renderSourceFooter(fin.meta)}
+      `;
+    }
+  } else {
+    if (finEl) finEl.innerHTML = `<p style="color:var(--ink-muted);margin:0;">Financial statements unavailable.</p>`;
+    if (ownEl) ownEl.innerHTML = `<p style="color:var(--ink-muted);margin:0;">Shareholding and calendar data unavailable.</p>`;
+  }
+
+  // 3. Peer comparison
+  const peersEl = document.getElementById("peers-content");
+  if (peersEl) {
+    if (peerRes.status === "fulfilled" && peerRes.value.peers?.length) {
+      const pr = peerRes.value;
+      const fmtRow = (r, extraCls = "") => `
+        <tr class="${extraCls}" ${!r.is_current && r.symbol !== "MEDIAN" ? `data-href="${escapeHtml(stockHref(r.symbol, r.exchange))}"` : ""}>
+          <td><strong>${escapeHtml(r.name)}</strong><div class="stock-meta-sub"><span class="ticker-code">${escapeHtml(r.symbol)}</span>${r.exchange !== "—" ? ` <span class="badge badge-exchange">${escapeHtml(r.exchange)}</span>` : ""}</div></td>
+          <td class="num">${escapeHtml(formatPrice(r.latest_price, r.currency))}</td>
+          <td class="num">${renderDelta(null, r.change_percent)}</td>
+          <td class="num">${escapeHtml(formatCompactCurrency(r.market_cap, r.currency))}</td>
+          <td class="num">${r.pe_ratio !== null ? `${Number(r.pe_ratio).toFixed(1)}x` : "N/A"}</td>
+          <td class="num">${r.pb_ratio !== null ? `${Number(r.pb_ratio).toFixed(2)}x` : "N/A"}</td>
+          <td class="num">${r.roe !== null ? `${Number(r.roe).toFixed(1)}%` : "N/A"}</td>
+          <td class="num">${r.dividend_yield !== null ? `${Number(r.dividend_yield).toFixed(2)}%` : "N/A"}</td>
+        </tr>
+      `;
+      peersEl.innerHTML = `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr><th>Company</th><th class="num">Price</th><th class="num">1D Change</th><th class="num">Market Cap</th><th class="num">P/E</th><th class="num">P/B</th><th class="num">ROE</th><th class="num">Div Yield</th></tr>
+            </thead>
+            <tbody>
+              ${pr.peers.map((r) => fmtRow(r, r.is_current ? "current-peer-row" : "")).join("")}
+              ${pr.median ? fmtRow(pr.median, "median-row") : ""}
+            </tbody>
+          </table>
+        </div>
+        ${renderSourceFooter(pr.meta)}
+      `;
+      peersEl.querySelectorAll("tr[data-href]").forEach((tr) => tr.addEventListener("click", () => navigate(tr.dataset.href)));
+    } else {
+      peersEl.innerHTML = `<p style="color:var(--ink-muted);margin:0;">Peer comparison unavailable for this symbol.</p>`;
+    }
+  }
 }
 
 async function loadHistoryAndAnalysis(symbol, exchange, fallbackCurrency) {
@@ -998,6 +1332,18 @@ async function loadHistoryAndAnalysis(symbol, exchange, fallbackCurrency) {
         </label>
       `);
     }
+    toggles.push(`
+      <label class="toggle-label" title="20-session Simple Moving Average (turns off % benchmark overlay)">
+        <input type="checkbox" id="toggle-sma20" ${state.showSma20 ? "checked" : ""} />
+        <span class="swatch" style="background:#e07a16;"></span>
+        SMA 20
+      </label>
+      <label class="toggle-label" title="50-session Simple Moving Average (turns off % benchmark overlay)">
+        <input type="checkbox" id="toggle-sma50" ${state.showSma50 ? "checked" : ""} />
+        <span class="swatch" style="background:#8b5cf6;"></span>
+        SMA 50
+      </label>
+    `);
     overlaysEl.innerHTML = toggles.join("");
 
     cleanupChart();
@@ -1006,6 +1352,8 @@ async function loadHistoryAndAnalysis(symbol, exchange, fallbackCurrency) {
         mode: state.chartMode,
         showBenchmark: state.showBenchmark && Boolean(h.benchmark),
         showSector: state.showSector && Boolean(h.sector_benchmark),
+        showSma20: state.showSma20,
+        showSma50: state.showSma50,
       });
     } else {
       chartWrap.innerHTML = `<div class="state-box" style="border:none;height:100%;display:flex;flex-direction:column;justify-content:center;"><h3 class="state-title">Historical series unavailable</h3><p class="state-desc">${escapeHtml(h.meta?.notes || "The provider did not return price bars for this window.")}</p></div>`;
@@ -1028,6 +1376,30 @@ async function loadHistoryAndAnalysis(symbol, exchange, fallbackCurrency) {
         document.getElementById("chart-candle-btn")?.classList.remove("active");
       }
       state.activeChart?.setOptions({ mode: state.chartMode, showSector: state.showSector });
+    });
+    document.getElementById("toggle-sma20")?.addEventListener("change", (e) => {
+      state.showSma20 = e.target.checked;
+      if (state.showSma20) {
+        state.showBenchmark = false;
+        state.showSector = false;
+        const tb = document.getElementById("toggle-bench");
+        const ts = document.getElementById("toggle-sector");
+        if (tb) tb.checked = false;
+        if (ts) ts.checked = false;
+      }
+      state.activeChart?.setOptions({ showBenchmark: state.showBenchmark, showSector: state.showSector, showSma20: state.showSma20 });
+    });
+    document.getElementById("toggle-sma50")?.addEventListener("change", (e) => {
+      state.showSma50 = e.target.checked;
+      if (state.showSma50) {
+        state.showBenchmark = false;
+        state.showSector = false;
+        const tb = document.getElementById("toggle-bench");
+        const ts = document.getElementById("toggle-sector");
+        if (tb) tb.checked = false;
+        if (ts) ts.checked = false;
+      }
+      state.activeChart?.setOptions({ showBenchmark: state.showBenchmark, showSector: state.showSector, showSma50: state.showSma50 });
     });
     chartFooter.innerHTML = renderSourceFooter(h.meta);
   } else {

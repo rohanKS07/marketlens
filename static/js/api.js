@@ -68,4 +68,12 @@ export const api = {
     fetchJson(`/api/stocks/${encodeURIComponent(symbol)}/history${buildQuery({ range, exchange })}`, opts),
   getAnalysis: (symbol, range, exchange, opts) =>
     fetchJson(`/api/stocks/${encodeURIComponent(symbol)}/analysis${buildQuery({ range, exchange })}`, opts),
+  getFinancials: (symbol, exchange, opts) =>
+    fetchJson(`/api/stocks/${encodeURIComponent(symbol)}/financials${buildQuery({ exchange })}`, opts),
+  getTechnicals: (symbol, exchange, opts) =>
+    fetchJson(`/api/stocks/${encodeURIComponent(symbol)}/technicals${buildQuery({ exchange })}`, opts),
+  getPeers: (symbol, exchange, opts) =>
+    fetchJson(`/api/stocks/${encodeURIComponent(symbol)}/peers${buildQuery({ exchange })}`, opts),
+  exportCsvUrl: (symbol, exchange) =>
+    `/api/stocks/${encodeURIComponent(symbol)}/export.csv${buildQuery({ exchange })}`,
 };

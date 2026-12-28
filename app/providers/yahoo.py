@@ -34,17 +34,29 @@ from app.models import (
     BenchmarkSeries,
     CompanyEvent,
     CompanyProfile,
+    CorporateCalendarEvent,
     DataStatus,
     EventsResponse,
+    FinancialRow,
+    FinancialStatement,
     FundamentalMetric,
     Fundamentals,
     HistoryResponse,
+    PeerComparisonResponse,
+    PeerComparisonRow,
     PricePoint,
     ProviderCapabilities,
     Quote,
     RangeOption,
+    ShareholdingSnapshot,
     SourceMeta,
+    StockFinancialsResponse,
     StockSummary,
+)
+from app.services.financial_utils import (
+    compute_growth_metrics,
+    compute_peer_median,
+    compute_pros_cons,
 )
 from app.providers.base import (
     BaseMarketDataProvider,
@@ -1166,6 +1178,325 @@ class YahooPublicProvider(BaseMarketDataProvider):
             *(load_idx(sym, name, cur) for sym, name, cur in MARKET_PULSE_INDICES)
         )
         return [b for b in items if b is not None]
+
+    def _df_to_statement(
+        self,
+        df,
+        *,
+        title: str,
+        currency: str | None,
+        row_specs: tuple[tuple[str, tuple[str, ...], bool, str], ...],
+        max_periods: int = 6,
+        is_quarterly: bool = False,
+    ) -> FinancialStatement:
+        if df is None or getattr(df, "empty", True):
+            return FinancialStatement(
+                title=title,
+                currency=currency,
+                available=False,
+                notes="Statement rows were not returned by Yahoo Finance for this ticker.",
+            )
+        cols = list(df.columns)[:max_periods]
+        periods: list[str] = []
+        for col in cols:
+            if hasattr(col, "strftime"):
+                periods.append(col.strftime("%b %Y") if is_quarterly else f"FY{col.strftime('%y')} ({col.strftime('%b %Y')})")
+            else:
+                periods.append(str(col)[:12])
+
+        rows: list[FinancialRow] = []
+        for label, candidates, highlight, unit in row_specs:
+            matched_idx = None
+            for cand in candidates:
+                if cand in df.index:
+                    matched_idx = cand
+                    break
+            if matched_idx is None:
+                continue
+            vals: list[float | None] = []
+            for col in cols:
+                raw = df.loc[matched_idx, col]
+                vals.append(safe_float(raw))
+            if any(v is not None for v in vals):
+                rows.append(
+                    FinancialRow(
+                        label=label,
+                        values=vals,
+                        is_highlight=highlight,
+                        unit=unit,  # type: ignore[arg-type]
+                    )
+                )
+
+        if not rows:
+            return FinancialStatement(
+                title=title,
+                currency=currency,
+                available=False,
+                notes="No standardized line items matched Yahoo Finance response.",
+            )
+        return FinancialStatement(
+            title=title,
+            periods=periods,
+            rows=rows,
+            currency=currency,
+            available=True,
+        )
+
+    def _fetch_financials_bundle_sync(self, yahoo_symbol: str) -> dict[str, object]:
+        out: dict[str, object] = {}
+        try:
+            t = yf.Ticker(yahoo_symbol)
+            for key in ("quarterly_income_stmt", "income_stmt", "balance_sheet", "cashflow", "major_holders", "calendar"):
+                try:
+                    out[key] = getattr(t, key)
+                except Exception:
+                    out[key] = None
+        except Exception as exc:
+            logger.warning("yfinance statements unavailable for %s: %s", yahoo_symbol, exc)
+        return out
+
+    async def get_financials(
+        self, symbol: str, exchange: str | None = None
+    ) -> StockFinancialsResponse:
+        ysym = resolve_yahoo_symbol(symbol, exchange)
+        norm_ex = normalize_exchange(exchange, ysym)
+        bundle, fundamentals, hist_res = await asyncio.gather(
+            asyncio.to_thread(self._fetch_financials_bundle_sync, ysym),
+            self.get_fundamentals(ysym, exchange=norm_ex),
+            self.get_history(ysym, RangeOption.ALL, exchange=norm_ex),
+            return_exceptions=True,
+        )
+        bundle_map = bundle if isinstance(bundle, dict) else {}
+        fund_obj = fundamentals if isinstance(fundamentals, Fundamentals) else None
+        hist_obj = hist_res if isinstance(hist_res, HistoryResponse) else None
+        currency = (fund_obj.currency if fund_obj else None) or (hist_obj.currency if hist_obj else None)
+
+        income_specs = (
+            ("Revenue / Sales", ("Total Revenue", "Operating Revenue"), True, "currency_large"),
+            ("Cost of Revenue", ("Cost Of Revenue", "Reconciled Cost Of Revenue"), False, "currency_large"),
+            ("Gross Profit", ("Gross Profit",), False, "currency_large"),
+            ("EBITDA", ("Normalized EBITDA", "EBITDA"), True, "currency_large"),
+            ("Operating Income", ("Operating Income", "EBIT"), False, "currency_large"),
+            ("Interest Expense", ("Interest Expense", "Interest Expense Non Operating"), False, "currency_large"),
+            ("Profit Before Tax", ("Pretax Income",), False, "currency_large"),
+            ("Tax Provision", ("Tax Provision",), False, "currency_large"),
+            ("Net Profit", ("Net Income", "Net Income Common Stockholders"), True, "currency_large"),
+            ("EPS (Diluted)", ("Diluted EPS", "Basic EPS"), False, "currency"),
+        )
+        bs_specs = (
+            ("Total Assets", ("Total Assets",), True, "currency_large"),
+            ("Current Assets", ("Current Assets",), False, "currency_large"),
+            ("Cash & Equivalents", ("Cash And Cash Equivalents", "Cash Cash Equivalents And Short Term Investments"), False, "currency_large"),
+            ("Total Liabilities", ("Total Liabilities Net Minority Interest",), True, "currency_large"),
+            ("Total Debt", ("Total Debt",), False, "currency_large"),
+            ("Net Debt", ("Net Debt",), False, "currency_large"),
+            ("Shareholders' Equity", ("Stockholders Equity", "Total Equity Gross Minority Interest"), True, "currency_large"),
+            ("Retained Earnings", ("Retained Earnings",), False, "currency_large"),
+            ("Working Capital", ("Working Capital",), False, "currency_large"),
+        )
+        cf_specs = (
+            ("Operating Cash Flow", ("Operating Cash Flow", "Cash Flow From Continuing Operating Activities"), True, "currency_large"),
+            ("Capital Expenditure", ("Capital Expenditure",), False, "currency_large"),
+            ("Investing Cash Flow", ("Investing Cash Flow", "Cash Flow From Continuing Investing Activities"), False, "currency_large"),
+            ("Financing Cash Flow", ("Financing Cash Flow", "Cash Flow From Continuing Financing Activities"), False, "currency_large"),
+            ("Free Cash Flow", ("Free Cash Flow",), True, "currency_large"),
+            ("End Cash Position", ("End Cash Position",), False, "currency_large"),
+        )
+
+        q_inc = self._df_to_statement(
+            bundle_map.get("quarterly_income_stmt"),
+            title="Quarterly Results",
+            currency=currency,
+            row_specs=income_specs,
+            max_periods=6,
+            is_quarterly=True,
+        )
+        a_inc = self._df_to_statement(
+            bundle_map.get("income_stmt"),
+            title="Profit & Loss (Annual)",
+            currency=currency,
+            row_specs=income_specs,
+            max_periods=5,
+            is_quarterly=False,
+        )
+        bal = self._df_to_statement(
+            bundle_map.get("balance_sheet"),
+            title="Balance Sheet",
+            currency=currency,
+            row_specs=bs_specs,
+            max_periods=5,
+            is_quarterly=False,
+        )
+        cf = self._df_to_statement(
+            bundle_map.get("cashflow"),
+            title="Cash Flow Statement",
+            currency=currency,
+            row_specs=cf_specs,
+            max_periods=5,
+            is_quarterly=False,
+        )
+
+        # Shareholding snapshot from major_holders
+        mh = bundle_map.get("major_holders")
+        sh = ShareholdingSnapshot(available=False, notes="Ownership breakdown unavailable from Yahoo Finance.")
+        if mh is not None and not getattr(mh, "empty", True):
+            def pick_mh(key: str) -> float | None:
+                if key in mh.index:
+                    return safe_float(mh.loc[key].iloc[0])
+                return None
+
+            insiders = pick_mh("insidersPercentHeld")
+            inst = pick_mh("institutionsPercentHeld")
+            inst_float = pick_mh("institutionsFloatPercentHeld")
+            inst_cnt = pick_mh("institutionsCount")
+            if insiders is not None or inst is not None:
+                in_pct = round(insiders * 100.0, 2) if insiders is not None else None
+                it_pct = round(inst * 100.0, 2) if inst is not None else None
+                pub = None
+                if in_pct is not None or it_pct is not None:
+                    pub = round(max(0.0, 100.0 - (in_pct or 0.0) - (it_pct or 0.0)), 2)
+                sh = ShareholdingSnapshot(
+                    insiders_percent=in_pct,
+                    institutions_percent=it_pct,
+                    institutions_float_percent=round(inst_float * 100.0, 2) if inst_float is not None else None,
+                    public_other_percent=pub,
+                    institutions_count=int(round(inst_cnt)) if inst_cnt is not None else None,
+                    available=True,
+                    notes="Insiders / Promoters vs Institutional holders per Yahoo Finance. Detailed mutual-fund scheme holdings require licensed depositories.",
+                )
+
+        # Upcoming corporate calendar (earnings / ex-dividend)
+        cal_events: list[CorporateCalendarEvent] = []
+        cal_raw = bundle_map.get("calendar")
+        if isinstance(cal_raw, dict):
+            ed = cal_raw.get("Earnings Date")
+            if isinstance(ed, list) and ed:
+                is_est = bool(cal_raw.get("Is Earnings Date Estimate"))
+                cal_events.append(
+                    CorporateCalendarEvent(
+                        event_type="earnings",
+                        label="Upcoming Earnings Release",
+                        date_str=str(ed[0]),
+                        details="Estimated date per Yahoo Finance calendar." if is_est else "Scheduled earnings date.",
+                    )
+                )
+            exd = cal_raw.get("Ex-Dividend Date")
+            if exd:
+                cal_events.append(
+                    CorporateCalendarEvent(
+                        event_type="ex_dividend",
+                        label="Ex-Dividend Date",
+                        date_str=str(exd),
+                        details="Reported ex-dividend date.",
+                    )
+                )
+
+        # Growth summary CAGRs
+        sales_row = next((r.values for r in a_inc.rows if "Revenue" in r.label), [])
+        profit_row = next((r.values for r in a_inc.rows if r.label == "Net Profit"), [])
+        growth_metrics = compute_growth_metrics(
+            sales_values=sales_row,
+            profit_values=profit_row,
+            price_points=hist_obj.points if hist_obj else [],
+        )
+
+        # Objective fundamental pros & cons
+        pros, cons = compute_pros_cons(fund_obj.metrics if fund_obj else [])
+
+        any_available = any(s.available for s in (q_inc, a_inc, bal, cf)) or sh.available or bool(cal_events)
+        return StockFinancialsResponse(
+            symbol=ysym,
+            exchange=norm_ex,
+            currency=currency,
+            quarterly_income=q_inc,
+            annual_income=a_inc,
+            balance_sheet=bal,
+            cash_flow=cf,
+            growth_metrics=growth_metrics,
+            shareholding=sh,
+            calendar_events=cal_events,
+            pros=pros,
+            cons=cons,
+            meta=self._meta(
+                source_url=f"https://finance.yahoo.com/quote/{ysym}/financials",
+                data_status=DataStatus.END_OF_DAY if any_available else DataStatus.UNAVAILABLE,
+                as_of=utc_now() if any_available else None,
+                cadence="Quarterly & annual reported filings via yfinance",
+                notes="Standardized financial statements from Yahoo Finance (open-source yfinance). Always cross-check against official NSE/BSE/SEC filings.",
+            ),
+        )
+
+    async def get_peers(
+        self, symbol: str, exchange: str | None = None
+    ) -> PeerComparisonResponse:
+        ysym = resolve_yahoo_symbol(symbol, exchange)
+        watch = WATCHLIST_BY_SYMBOL.get(ysym)
+        target_sector = watch.sector if watch else None
+        if not target_sector:
+            info = await self._get_yf_info(ysym)
+            target_sector = str(info.get("sector") or "") or None
+
+        candidates: list[WatchlistEntry] = []
+        if target_sector:
+            sec_low = target_sector.lower()
+            candidates = [
+                w for w in DEFAULT_WATCHLIST
+                if w.sector.lower() == sec_low
+                or (sec_low == "technology" and w.sector == "Information Technology")
+                or (sec_low == "consumer defensive" and w.sector == "Consumer Staples")
+                or (sec_low == "consumer cyclical" and w.sector == "Consumer Discretionary")
+            ]
+        # Ensure current symbol appears in the comparison table
+        if ysym not in {w.yahoo_symbol for w in candidates}:
+            candidates.insert(
+                0,
+                watch
+                or WatchlistEntry(
+                    ysym, ysym, ysym, normalize_exchange(exchange, ysym), "", "", target_sector or "", "", ""
+                ),
+            )
+        candidates = candidates[:6]
+
+        sem = asyncio.Semaphore(4)
+
+        async def build_row(w: WatchlistEntry) -> PeerComparisonRow:
+            async with sem:
+                summary = await self._fetch_watchlist_summary(w)
+                info = await self._get_yf_info(w.yahoo_symbol)
+                roe_raw = safe_float(info.get("returnOnEquity"))
+                return PeerComparisonRow(
+                    symbol=w.display_symbol,
+                    name=str(info.get("shortName") or w.name),
+                    exchange=w.exchange,
+                    currency=summary.currency or str(info.get("currency") or "") or None,
+                    latest_price=summary.latest_price,
+                    change_percent=summary.change_percent,
+                    market_cap=safe_float(info.get("marketCap")),
+                    pe_ratio=safe_float(info.get("trailingPE")),
+                    pb_ratio=safe_float(info.get("priceToBook")),
+                    roe=round(roe_raw * 100.0, 2) if roe_raw is not None else None,
+                    dividend_yield=safe_float(info.get("dividendYield")),
+                    is_current=(w.yahoo_symbol.upper() == ysym.upper()),
+                    data_status=summary.meta.data_status,
+                )
+
+        rows = list(await asyncio.gather(*(build_row(c) for c in candidates)))
+        # Put current stock first
+        rows.sort(key=lambda r: (not r.is_current, -(r.market_cap or 0.0)))
+        median_row = compute_peer_median(rows)
+        return PeerComparisonResponse(
+            symbol=ysym,
+            exchange=normalize_exchange(exchange, ysym),
+            sector=target_sector,
+            peers=rows,
+            median=median_row,
+            meta=self._meta(
+                source_url=f"https://finance.yahoo.com/quote/{ysym}",
+                data_status=DataStatus.DELAYED,
+                as_of=utc_now(),
+                cadence="Same-sector comparison from curated live directory + yfinance ratios",
+            ),
+        )
 
     async def aclose(self) -> None:
         if self._owns_client and self._client is not None:

@@ -8,13 +8,20 @@ from datetime import datetime, timezone
 from app.models import (
     BenchmarkSeries,
     CompanyProfile,
+    DataStatus,
     EventsResponse,
+    FinancialStatement,
     Fundamentals,
     HistoryResponse,
+    PeerComparisonResponse,
     ProviderCapabilities,
     Quote,
     RangeOption,
+    ShareholdingSnapshot,
+    SourceMeta,
+    StockFinancialsResponse,
     StockSummary,
+    TechnicalSummaryResponse,
 )
 
 
@@ -192,6 +199,66 @@ class BaseMarketDataProvider(ABC):
     async def get_market_pulse(self) -> list[BenchmarkSeries]:
         """Optional overview benchmark indices for discovery header."""
         return []
+
+    async def get_financials(
+        self, symbol: str, exchange: str | None = None
+    ) -> StockFinancialsResponse:
+        """Optional multi-year financial statements, shareholding & calendar."""
+        empty_meta = SourceMeta(
+            provider_id=self.provider_id,
+            source_name=self.display_name,
+            data_status=DataStatus.UNAVAILABLE,
+            is_demo=self.is_demo,
+            fetched_at=utc_now(),
+            notes="Full financial statements are not supported by this provider.",
+        )
+        empty_stmt = lambda title: FinancialStatement(
+            title=title, available=False, notes="Unavailable from this provider."
+        )
+        return StockFinancialsResponse(
+            symbol=symbol.strip().upper(),
+            exchange=(exchange or "UNKNOWN").upper(),
+            quarterly_income=empty_stmt("Quarterly Results"),
+            annual_income=empty_stmt("Profit & Loss"),
+            balance_sheet=empty_stmt("Balance Sheet"),
+            cash_flow=empty_stmt("Cash Flow"),
+            shareholding=ShareholdingSnapshot(
+                available=False, notes="Shareholding data unavailable from this provider."
+            ),
+            meta=empty_meta,
+        )
+
+    async def get_technicals(
+        self, symbol: str, exchange: str | None = None
+    ) -> TechnicalSummaryResponse:
+        """Compute deterministic technicals from 1Y OHLCV history."""
+        from app.services.financial_utils import compute_technicals
+
+        hist = await self.get_history(symbol, RangeOption.Y1, exchange=exchange)
+        return compute_technicals(
+            symbol=hist.symbol,
+            exchange=hist.exchange,
+            currency=hist.currency,
+            points=hist.points,
+            meta=hist.meta,
+        )
+
+    async def get_peers(
+        self, symbol: str, exchange: str | None = None
+    ) -> PeerComparisonResponse:
+        """Optional same-sector peer comparison table."""
+        return PeerComparisonResponse(
+            symbol=symbol.strip().upper(),
+            exchange=(exchange or "UNKNOWN").upper(),
+            meta=SourceMeta(
+                provider_id=self.provider_id,
+                source_name=self.display_name,
+                data_status=DataStatus.UNAVAILABLE,
+                is_demo=self.is_demo,
+                fetched_at=utc_now(),
+                notes="Peer comparison is not supported by this provider.",
+            ),
+        )
 
     async def aclose(self) -> None:
         """Release underlying resources if any."""
