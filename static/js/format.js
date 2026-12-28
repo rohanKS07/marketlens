@@ -54,9 +54,9 @@ export function formatCompactCurrency(value, currency = null) {
   const sym = currencySymbol(currency);
   const abs = Math.abs(num);
   if (currency === "INR") {
-    if (abs >= 1e12) return `${sym}${(num / 1e7).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr`;
-    if (abs >= 1e7) return `${sym}${(num / 1e7).toFixed(2)} Cr`;
-    if (abs >= 1e5) return `${sym}${(num / 1e5).toFixed(2)} L`;
+    if (abs >= 1e9) return `${sym}${(num / 1e7).toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr`;
+    if (abs >= 1e7) return `${sym}${(num / 1e7).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Cr`;
+    if (abs >= 1e5) return `${sym}${(num / 1e5).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} L`;
     return `${sym}${num.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
   }
   if (abs >= 1e12) return `${sym}${(num / 1e12).toFixed(2)}T`;
