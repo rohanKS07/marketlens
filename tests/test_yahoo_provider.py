@@ -117,6 +117,12 @@ async def test_yahoo_provider_quote_history_and_errors() -> None:
         assert len(degraded) >= 10
         assert all(s.latest_price is None and s.meta.data_status == DataStatus.UNAVAILABLE for s in degraded)
 
+        # Free-text search falls back to curated local directory when Yahoo search returns 429
+        yp._search_via_yfinance_sync = lambda *_a, **_kw: []  # type: ignore[method-assign]
+        local_hits = await yp.search_stocks("RELIANCE")
+        assert {s.symbol for s in local_hits} == {"RELIANCE.NS", "RELIANCE.BO"}
+        assert all(s.meta.data_status == DataStatus.UNAVAILABLE for s in local_hits)
+
     # Malformed payload
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(lambda _r: httpx.Response(200, text="<html>err</html>"))
