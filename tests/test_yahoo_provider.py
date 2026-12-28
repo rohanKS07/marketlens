@@ -103,13 +103,16 @@ async def test_yahoo_provider_quote_history_and_errors() -> None:
         assert h.period_change == 10.4
         assert h.meta.data_status == DataStatus.END_OF_DAY
 
-    # 429 rate limit
+    # 429 rate limit (also disable yfinance fallback in unit test via monkeypatch)
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(lambda _r: httpx.Response(429, text="too many"))
     ) as client:
         yp = YahooPublicProvider(settings, client=client)
+        yp._fetch_chart_via_yfinance_sync = lambda *_a, **_kw: None  # type: ignore[method-assign]
         with pytest.raises(RateLimitError):
             await yp.get_quote("RELIANCE.NS")
+        # Ensure search_stocks handles ProviderError/RateLimitError cleanly (no NameError -> 500)
+        assert await yp.search_stocks() == []
 
     # Malformed payload
     async with httpx.AsyncClient(
