@@ -1039,12 +1039,13 @@ async function renderDetail(symbol, exchange) {
   });
 
   document.getElementById("share-link-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
     try {
       await navigator.clipboard.writeText(window.location.href);
-      e.currentTarget.textContent = "✓ Link Copied";
-      setTimeout(() => { e.currentTarget.textContent = "Share"; }, 1800);
+      btn.textContent = "✓ Link Copied";
+      setTimeout(() => { btn.textContent = "Share"; }, 1800);
     } catch {
-      e.currentTarget.textContent = "Copy URL";
+      btn.textContent = "Copy URL";
     }
   });
 
