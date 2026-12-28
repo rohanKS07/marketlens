@@ -49,6 +49,7 @@ from app.models import (
 from app.providers.base import (
     BaseMarketDataProvider,
     MalformedPayloadError,
+    ProviderError,
     ProviderUnavailableError,
     RateLimitError,
     SymbolNotFoundError,
@@ -60,6 +61,7 @@ from app.providers.base import (
 logger = logging.getLogger(__name__)
 
 YAHOO_BASE = "https://query1.finance.yahoo.com"
+YAHOO_FALLBACK_BASE = "https://query2.finance.yahoo.com"
 GOOGLE_NEWS_RSS_BASE = "https://news.google.com/rss/search"
 USER_AGENT = "MarketLensResearch/1.0 (informational stock research)"
 
@@ -324,42 +326,115 @@ class YahooPublicProvider(BaseMarketDataProvider):
             docs_url="https://github.com/ranaroussi/yfinance",
         )
 
+    def _fetch_chart_via_yfinance_sync(
+        self, yahoo_symbol: str, yf_range: str, interval: str
+    ) -> dict[str, object] | None:
+        """Fallback chart loader using yfinance (which uses curl_cffi sessions)."""
+        try:
+            ticker = yf.Ticker(yahoo_symbol)
+            hist = ticker.history(period=yf_range, interval=interval, auto_adjust=False)
+            if hist is None or hist.empty:
+                return None
+            timestamps: list[int] = []
+            opens: list[float | None] = []
+            highs: list[float | None] = []
+            lows: list[float | None] = []
+            closes: list[float | None] = []
+            vols: list[int | None] = []
+            for idx, row in hist.iterrows():
+                ts = int(idx.timestamp()) if hasattr(idx, "timestamp") else None
+                c = safe_float(row.get("Close"))
+                if ts is None or c is None:
+                    continue
+                timestamps.append(ts)
+                opens.append(safe_float(row.get("Open")))
+                highs.append(safe_float(row.get("High")))
+                lows.append(safe_float(row.get("Low")))
+                closes.append(c)
+                vols.append(safe_int(row.get("Volume")))
+            if not closes:
+                return None
+            return {
+                "meta": {
+                    "symbol": yahoo_symbol,
+                    "regularMarketPrice": closes[-1],
+                    "chartPreviousClose": closes[-2] if len(closes) >= 2 else closes[-1],
+                    "regularMarketVolume": vols[-1],
+                    "regularMarketTime": timestamps[-1],
+                    "exchangeName": "NSI" if yahoo_symbol.endswith(".NS") else ("BSE" if yahoo_symbol.endswith(".BO") else ""),
+                    "currency": "INR" if yahoo_symbol.endswith((".NS", ".BO")) else None,
+                },
+                "timestamp": timestamps,
+                "indicators": {
+                    "quote": [
+                        {
+                            "open": opens,
+                            "high": highs,
+                            "low": lows,
+                            "close": closes,
+                            "volume": vols,
+                        }
+                    ]
+                },
+            }
+        except Exception as exc:
+            logger.warning("yfinance history fallback failed for %s: %s", yahoo_symbol, exc)
+            return None
+
     async def _fetch_chart_json(
         self, yahoo_symbol: str, yf_range: str = "1mo", interval: str = "1d"
     ) -> dict[str, object]:
         client = self._ensure_client()
-        url = f"{YAHOO_BASE}/v8/finance/chart/{quote_plus(yahoo_symbol, safe='^')}"
-        try:
-            resp = await client.get(url, params={"range": yf_range, "interval": interval})
-        except httpx.TimeoutException as exc:
-            raise ProviderUnavailableError(f"Market data request timed out for {yahoo_symbol}.") from exc
-        except httpx.HTTPError as exc:
-            raise ProviderUnavailableError(f"Network error contacting market data source for {yahoo_symbol}.") from exc
+        encoded = quote_plus(yahoo_symbol, safe="^")
+        last_error: ProviderError | None = None
 
-        if resp.status_code == 429:
-            raise RateLimitError("Upstream public market-data rate limit reached. Please retry shortly.", retry_after_seconds=30)
-        if resp.status_code == 404:
-            raise SymbolNotFoundError(yahoo_symbol)
-        if resp.status_code >= 500:
-            raise ProviderUnavailableError("Upstream market-data service is temporarily unavailable.")
-        if resp.status_code != 200:
-            raise ProviderUnavailableError(f"Market data endpoint returned HTTP {resp.status_code}.")
+        for base in (YAHOO_BASE, YAHOO_FALLBACK_BASE):
+            url = f"{base}/v8/finance/chart/{encoded}"
+            try:
+                resp = await client.get(url, params={"range": yf_range, "interval": interval})
+            except httpx.TimeoutException:
+                last_error = ProviderUnavailableError(f"Market data request timed out for {yahoo_symbol}.")
+                continue
+            except httpx.HTTPError:
+                last_error = ProviderUnavailableError(f"Network error contacting market data source for {yahoo_symbol}.")
+                continue
 
-        try:
-            payload = resp.json()
-        except ValueError as exc:
-            raise MalformedPayloadError("Market data source returned non-JSON content.") from exc
-
-        chart = payload.get("chart") if isinstance(payload, dict) else None
-        if not isinstance(chart, dict):
-            raise MalformedPayloadError("Unexpected chart payload structure.")
-        results = chart.get("result")
-        if not isinstance(results, list) or not results or not isinstance(results[0], dict):
-            err = chart.get("error")
-            if isinstance(err, dict) and err.get("description"):
+            if resp.status_code == 429:
+                last_error = RateLimitError(
+                    "Upstream public market-data rate limit reached. Please retry shortly.",
+                    retry_after_seconds=30,
+                )
+                continue
+            if resp.status_code == 404:
                 raise SymbolNotFoundError(yahoo_symbol)
-            raise SymbolNotFoundError(yahoo_symbol)
-        return results[0]
+            if resp.status_code >= 500:
+                last_error = ProviderUnavailableError("Upstream market-data service is temporarily unavailable.")
+                continue
+            if resp.status_code != 200:
+                last_error = ProviderUnavailableError(f"Market data endpoint returned HTTP {resp.status_code}.")
+                continue
+
+            try:
+                payload = resp.json()
+            except ValueError as exc:
+                raise MalformedPayloadError("Market data source returned non-JSON content.") from exc
+
+            chart = payload.get("chart") if isinstance(payload, dict) else None
+            if not isinstance(chart, dict):
+                raise MalformedPayloadError("Unexpected chart payload structure.")
+            results = chart.get("result")
+            if not isinstance(results, list) or not results or not isinstance(results[0], dict):
+                raise SymbolNotFoundError(yahoo_symbol)
+            return results[0]
+
+        # On 429/5xx/network hiccup, try yfinance (curl_cffi) fallback once before surfacing the error
+        if isinstance(last_error, (RateLimitError, ProviderUnavailableError)):
+            fallback_res = await asyncio.to_thread(
+                self._fetch_chart_via_yfinance_sync, yahoo_symbol, yf_range, interval
+            )
+            if fallback_res is not None:
+                return fallback_res
+        raise last_error or ProviderUnavailableError(f"Unable to fetch chart data for {yahoo_symbol}.")
 
     def _extract_points(self, result: dict[str, object]) -> list[PricePoint]:
         timestamps = result.get("timestamp") or []
@@ -872,17 +947,22 @@ class YahooPublicProvider(BaseMarketDataProvider):
             fm("beta", "Beta", safe_float(info.get("beta")), "ratio", "Historical market sensitivity estimate."),
         ]
 
+        has_any_metric = any(m.available for m in metrics)
         return Fundamentals(
             symbol=ysym,
             exchange=normalize_exchange(str(info.get("exchange") or exchange or ""), ysym),
             currency=str(info.get("currency") or "") or None,
-            metrics=metrics,
+            metrics=metrics if has_any_metric else [],
             meta=self._meta(
                 source_url=f"https://finance.yahoo.com/quote/{ysym}/key-statistics",
-                data_status=DataStatus.END_OF_DAY,
-                as_of=utc_now(),
+                data_status=DataStatus.END_OF_DAY if has_any_metric else DataStatus.UNAVAILABLE,
+                as_of=utc_now() if has_any_metric else None,
                 cadence="Periodic financial filings via yfinance",
-                notes="Actual reported ratios from Yahoo Finance. Unavailable values are shown as N/A.",
+                notes=(
+                    "Actual reported ratios from Yahoo Finance. Unavailable values are shown as N/A."
+                    if has_any_metric
+                    else "Fundamental ratios were unavailable or rate-limited from the public Yahoo Finance endpoint."
+                ),
             ),
         )
 
