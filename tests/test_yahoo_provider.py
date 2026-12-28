@@ -112,7 +112,10 @@ async def test_yahoo_provider_quote_history_and_errors() -> None:
         with pytest.raises(RateLimitError):
             await yp.get_quote("RELIANCE.NS")
         # Ensure search_stocks handles ProviderError/RateLimitError cleanly (no NameError -> 500)
-        assert await yp.search_stocks() == []
+        # and keeps watchlist stocks discoverable with explicit UNAVAILABLE status (no fake prices)
+        degraded = await yp.search_stocks()
+        assert len(degraded) >= 10
+        assert all(s.latest_price is None and s.meta.data_status == DataStatus.UNAVAILABLE for s in degraded)
 
     # Malformed payload
     async with httpx.AsyncClient(
