@@ -567,6 +567,8 @@ class YahooPublicProvider(BaseMarketDataProvider):
         vol = safe_int(meta_obj.get("regularMarketVolume")) or (points[-1].volume if points else None)
         ts_raw = safe_int(meta_obj.get("regularMarketTime"))
         as_of = datetime.fromtimestamp(ts_raw, tz=timezone.utc) if ts_raw else (points[-1].timestamp if points else None)
+        info_cached = self._info_cache.get(entry.yahoo_symbol)
+        info_data = info_cached[0] if info_cached else {}
         return StockSummary(
             symbol=entry.display_symbol,
             name=entry.name,
@@ -580,16 +582,70 @@ class YahooPublicProvider(BaseMarketDataProvider):
             change=change,
             change_percent=change_pct,
             volume=vol,
-            market_cap=None,
-            pe_ratio=None,
+            market_cap=safe_float(info_data.get("marketCap")),
+            pe_ratio=safe_float(info_data.get("trailingPE")),
             price_as_of=as_of,
             meta=self._meta(
                 source_url=f"https://finance.yahoo.com/quote/{entry.yahoo_symbol}",
                 data_status=DataStatus.DELAYED,
                 as_of=as_of,
-                notes="Live public delayed quote via Yahoo Finance (open-source yfinance). Open stock detail for fundamentals & news.",
+                notes="Live public delayed quote via Yahoo Finance (open-source yfinance). Open stock detail for Market Cap, P/E, fundamentals & news.",
             ),
         )
+
+    def _search_via_yfinance_sync(self, query: str) -> list[dict[str, object]]:
+        try:
+            search = yf.Search(query, max_results=12, news_count=0)
+            quotes = getattr(search, "quotes", None) or []
+            return [q for q in quotes if isinstance(q, dict)]
+        except Exception as exc:
+            logger.warning("yfinance Search fallback failed for %s: %s", query, exc)
+            return []
+
+    def _fallback_local_search(
+        self, q: str, *, sec: str, ind: str, dom: str, exc: str
+    ) -> list[StockSummary]:
+        ql = q.lower()
+        matches: list[StockSummary] = []
+        for w in DEFAULT_WATCHLIST:
+            if sec and w.sector.lower() != sec:
+                continue
+            if ind and w.industry.lower() != ind:
+                continue
+            if dom and w.domain.lower() != dom:
+                continue
+            if exc and w.exchange.lower() != exc:
+                continue
+            hay = f"{w.display_symbol} {w.name} {w.exchange} {w.sector} {w.industry} {w.domain}".lower()
+            if ql in hay:
+                info_cached = self._info_cache.get(w.yahoo_symbol)
+                info_data = info_cached[0] if info_cached else {}
+                matches.append(
+                    StockSummary(
+                        symbol=w.display_symbol,
+                        name=w.name,
+                        exchange=w.exchange,
+                        country=w.country,
+                        currency=w.currency,
+                        sector=w.sector,
+                        industry=w.industry,
+                        domain=w.domain,
+                        latest_price=None,
+                        change=None,
+                        change_percent=None,
+                        volume=None,
+                        market_cap=safe_float(info_data.get("marketCap")),
+                        pe_ratio=safe_float(info_data.get("trailingPE")),
+                        price_as_of=None,
+                        meta=self._meta(
+                            source_url=f"https://finance.yahoo.com/quote/{w.yahoo_symbol}",
+                            data_status=DataStatus.UNAVAILABLE,
+                            as_of=None,
+                            notes="Matched local NSE/BSE/Global directory while live Yahoo search was rate-limited.",
+                        ),
+                    )
+                )
+        return matches
 
     async def search_stocks(
         self,
@@ -626,30 +682,55 @@ class YahooPublicProvider(BaseMarketDataProvider):
             return [item for item in raw_items if item is not None]
 
         # Case 2: Live global search across NSE, BSE, NASDAQ, NYSE via Yahoo Finance v1 search
+        # Tries query1 -> query2 -> yfinance.Search -> local watchlist directory fallback on 429
         client = self._ensure_client()
-        try:
-            resp = await client.get(
-                f"{YAHOO_BASE}/v1/finance/search",
-                params={"q": q, "quotesCount": 14, "newsCount": 0, "listsCount": 0},
-            )
-        except httpx.TimeoutException as exc:
-            raise ProviderUnavailableError("Stock search timed out.") from exc
-        except httpx.HTTPError as exc:
-            raise ProviderUnavailableError("Network error during live stock search.") from exc
+        quotes: list[dict[str, object]] | None = None
+        last_search_err: ProviderError | None = None
 
-        if resp.status_code == 429:
-            raise RateLimitError("Search rate limit reached. Please retry briefly.", retry_after_seconds=20)
-        if resp.status_code != 200:
-            raise ProviderUnavailableError(f"Live search returned HTTP {resp.status_code}.")
+        for base in (YAHOO_BASE, YAHOO_FALLBACK_BASE):
+            try:
+                resp = await client.get(
+                    f"{base}/v1/finance/search",
+                    params={"q": q, "quotesCount": 14, "newsCount": 0, "listsCount": 0},
+                )
+            except httpx.TimeoutException:
+                last_search_err = ProviderUnavailableError("Stock search timed out.")
+                continue
+            except httpx.HTTPError:
+                last_search_err = ProviderUnavailableError("Network error during live stock search.")
+                continue
 
-        try:
-            payload = resp.json()
-        except ValueError as exc:
-            raise MalformedPayloadError("Search endpoint returned non-JSON content.") from exc
+            if resp.status_code == 429:
+                last_search_err = RateLimitError(
+                    "Search rate limit reached. Please retry briefly.",
+                    retry_after_seconds=20,
+                )
+                continue
+            if resp.status_code != 200:
+                last_search_err = ProviderUnavailableError(f"Live search returned HTTP {resp.status_code}.")
+                continue
 
-        quotes = payload.get("quotes") if isinstance(payload, dict) else []
-        if not isinstance(quotes, list):
-            return []
+            try:
+                payload = resp.json()
+            except ValueError as exc:
+                raise MalformedPayloadError("Search endpoint returned non-JSON content.") from exc
+            raw_quotes = payload.get("quotes") if isinstance(payload, dict) else None
+            if isinstance(raw_quotes, list):
+                quotes = [r for r in raw_quotes if isinstance(r, dict)]
+                break
+
+        if quotes is None:
+            yf_quotes = await asyncio.to_thread(self._search_via_yfinance_sync, q)
+            if yf_quotes:
+                quotes = yf_quotes
+            else:
+                local_hits = self._fallback_local_search(q, sec=sec, ind=ind, dom=dom, exc=exc)
+                if local_hits:
+                    return local_hits
+                raise last_search_err or RateLimitError(
+                    "Search rate limit reached. Please wait a few seconds and retry.",
+                    retry_after_seconds=20,
+                )
 
         matched_entries: list[dict[str, object]] = []
         for row in quotes:
